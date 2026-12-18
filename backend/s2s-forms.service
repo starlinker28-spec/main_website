@@ -1,0 +1,23 @@
+# /etc/systemd/system/s2s-forms.service
+[Unit]
+Description=Seed2Sapling website form backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=s2sforms
+Group=s2sforms
+EnvironmentFile=/etc/s2s-forms.env
+ExecStart=/usr/bin/python3 /opt/s2s-forms/app.py
+Restart=always
+RestartSec=3
+StateDirectory=s2s-forms
+StateDirectoryMode=0700
+# Hardening: the app can write only to its own state directory.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

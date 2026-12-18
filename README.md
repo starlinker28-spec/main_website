@@ -37,11 +37,17 @@ Read `_BUILD_GUIDE.md` before editing. The short version:
 ## Known placeholders (deliberate, do not "fix")
 
 - `YOUTUBE_ID_PENDING` in 4 video embeds - awaiting uploads.
-- Form `action="#form-endpoint-pending"` - backend (API Gateway -> Lambda -> SES) not built.
 - Careers apply links, ebook links, privacy copy, press-coverage section - awaiting content.
+
+## Form backend
+
+The contact and homepage forms post to `/api/enquiry`, a small Python service in
+`backend/` that runs on the same Lightsail box as nginx. It saves each enquiry to SQLite
+and emails the team. Setup, viewing enquiries and backups: `backend/README.md`.
+Do not copy `backend/` into the web root.
 
 ## Deploying
 
 Preview deploys run from Janani's machine (`website/deploy-preview.py`, one command,
 publishes to the Netlify URL above with search engines blocked). The AWS launch uploads
-this folder as-is, minus `README.md`, the two underscore files and `.git`.
+this folder as-is, minus `README.md`, the two underscore files, `backend/` and `.git`.

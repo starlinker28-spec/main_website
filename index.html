@@ -550,9 +550,9 @@
     <h2 class="h-close mt0">Let's talk about how we can support your school.</h2>
     <p>Tell us a little about your requirements or questions and we will get back within two working days.</p>
     <div class="contact-grid">
-      <!-- FORM BACKEND: replace action with the API Gateway endpoint once the
-           Lambda + SES function is deployed. See section 12 of the content pack. -->
-      <form method="post" action="#form-endpoint-pending" id="home-form" novalidate>
+      <!-- FORM BACKEND: posts to /api/enquiry (backend/app.py on the Lightsail box,
+           behind nginx): saved to SQLite, then emailed to the team. -->
+      <form method="post" action="/api/enquiry" id="home-form" novalidate>
         <div class="fgrid">
           <div><label for="f-name">Name</label>
           <input type="text" id="f-name" name="name" required autocomplete="name"></div>
@@ -579,11 +579,11 @@
           <ul class="checks">
             <li><input type="checkbox" id="i-ld" name="interest" value="Leadership"><label for="i-ld">Leadership</label></li>
             <li><input type="checkbox" id="i-tm" name="interest" value="Teachers' mentoring"><label for="i-tm">Teachers' mentoring</label></li>
-            <li><input type="checkbox" id="i-cr" name="interest" value="Curriculum resources"><label for="i-cr">Curriculum aligned resources</label></li>
+            <li><input type="checkbox" id="i-cr" name="interest" value="Curriculum aligned resources"><label for="i-cr">Curriculum aligned resources</label></li>
             <li><input type="checkbox" id="i-as" name="interest" value="Assessment strategies"><label for="i-as">Assessment strategies</label></li>
             <li><input type="checkbox" id="i-ls" name="interest" value="Learning spaces"><label for="i-ls">Learning spaces</label></li>
             <li><input type="checkbox" id="i-se" name="interest" value="Student experience"><label for="i-se">Student experience</label></li>
-            <li><input type="checkbox" id="i-l2l" name="interest" value="learn2learn"><label for="i-l2l">Learn2Learn (comprehensive school partnership)</label></li>
+            <li><input type="checkbox" id="i-l2l" name="interest" value="Learn2Learn (comprehensive school partnership)"><label for="i-l2l">Learn2Learn (comprehensive school partnership)</label></li>
             <li><input type="checkbox" id="i-ns" name="interest" value="Not sure yet"><label for="i-ns">Not sure yet</label></li>
             <li><input type="checkbox" id="i-el" name="interest" value="Something else"><label for="i-el">Something else</label></li>
           </ul>
@@ -599,8 +599,8 @@
         <button class="btn btn-on-dark" type="submit">Partner with us</button>
         <p class="consent" style="margin-top:16px">How we handle what you send: see our <a href="privacy.html">privacy policy</a>.</p>
       </form>
-      <!-- Confirmation, shown in place of the form once validation passes (same
-           pattern and wording as contact.html; no backend yet). -->
+      <!-- Confirmation, shown in place of the form once the backend has saved the
+           enquiry (same pattern and wording as contact.html). -->
       <div id="home-thanks" hidden>
         <h3 class="mt0" id="home-thanks-h" tabindex="-1">Thank you. Your enquiry is with us.</h3>
         <p>Someone from our team will write to you within two working days, from an @s2seducation.com address.</p>
@@ -840,7 +840,7 @@
   }
   syncNav();
 })();
-/* contact form: never POSTs (no backend yet), validates like contact.html
+/* contact form: posts to /api/enquiry, validates like contact.html
    (required fields, email pattern, role=alert error text, aria-describedby),
    requires the consent box, then shows the confirmation in place. */
 (function(){
@@ -897,13 +897,32 @@
       if(!firstBad){firstBad=box;}
     }
     if(firstBad){firstBad.focus();return;}
-    /* NO BACKEND YET: when the API Gateway endpoint exists, POST the form data
-       here (fetch, then show the confirmation on a 2xx response). */
+    /* POST to the form backend (backend/app.py, behind nginx at /api/).
+       The confirmation only appears once the enquiry is saved; on failure
+       the form stays filled in and says how else to reach us. */
+    if(form.website&&form.website.value){showThanks();return;} /* honeypot */
+    var btn=form.querySelector('button[type="submit"]');
+    var oldErr=document.getElementById('home-send-error');
+    if(oldErr){oldErr.parentNode.removeChild(oldErr);}
+    btn.disabled=true;
+    var label=btn.textContent;btn.textContent='Sending...';
+    var body=new URLSearchParams(new FormData(form)).toString();
+    fetch('/api/enquiry',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
+      .then(function(r){if(!r.ok){throw new Error(r.status);}showThanks();})
+      .catch(function(){
+        btn.disabled=false;btn.textContent=label;
+        var d=document.createElement('p');
+        d.id='home-send-error';d.className='error-text';d.style.margin='16px 0 0';d.setAttribute('role','alert');
+        d.innerHTML='Sorry, your enquiry did not reach us. Please try again, or write to <a href="mailto:info@s2seducation.com">info@s2seducation.com</a> or WhatsApp <a href="https://wa.me/919902346354">+91 99023 46354</a>.';
+        btn.parentNode.insertBefore(d,btn.nextSibling);
+      });
+  });
+  function showThanks(){
     form.hidden=true;
     thanks.hidden=false;
     var h=document.getElementById('home-thanks-h');
     if(h){h.focus();}
-  });
+  }
 })();
 /* proof numbers: count up when the band scrolls into view. Markup already holds
    the final numbers, so nothing depends on this running. */

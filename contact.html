@@ -84,10 +84,10 @@
 
     <!-- The form comes first in source order so it is first on a phone. -->
     <div>
-      <!-- FORM BACKEND: replace action with the API Gateway endpoint once Lambda + SES
-           is deployed; every submission emails janani@s2seducation.com, cc info@,
-           pankaj@, mrinal@, gaurav@; subject "New website enquiry: school, city" -->
-      <form method="post" action="#form-endpoint-pending" id="contact-form" novalidate>
+      <!-- FORM BACKEND: posts to /api/enquiry (backend/app.py on the Lightsail box,
+           behind nginx). Saved to SQLite, then emailed from manas@s2seducation.com
+           to pankaj@, mrinal@, gaurav@; subject "New website enquiry: school, city" -->
+      <form method="post" action="/api/enquiry" id="contact-form" novalidate>
         <div class="fgrid">
           <div><label for="f-name">Name</label>
           <input type="text" id="f-name" name="name" required autocomplete="name"></div>
@@ -131,7 +131,7 @@
         <p class="consent" style="margin-top:16px">We use what you send here only to reply to you and to plan a conversation about your school. We do not sell it and we do not share it outside Seed2Sapling. Write to info@s2seducation.com to have it deleted. <a href="privacy.html">Privacy policy</a></p>
       </form>
 
-      <!-- Confirmation. Replaces the form in place on successful submit. -->
+      <!-- Confirmation. Replaces the form in place once the backend has saved it. -->
       <div id="thanks" hidden>
         <h2 class="mt0" id="thanks-h" tabindex="-1">Thank you. Your enquiry is with us.</h2>
         <p class="measure">Someone from our team will write to you within two working days, from an @s2seducation.com address. The first conversation is about 30 minutes, usually on a call, and it is about your school rather than about us: what you are already doing, where it is not landing, and which one thing is worth starting with.</p>
@@ -328,14 +328,32 @@
       }
     }
     if(firstBad){firstBad.focus();return;}
-    /* NO BACKEND YET: when the API Gateway endpoint exists, POST the form data
-       here (fetch, then show the confirmation on a 2xx response). Until then
-       the confirmation is shown straight after validation passes. */
+    /* POST to the form backend (backend/app.py, behind nginx at /api/).
+       The confirmation only appears once the enquiry is saved; on failure
+       the form stays filled in and says how else to reach us. */
+    if(form.website&&form.website.value){showThanks();return;} /* honeypot */
+    var btn=form.querySelector('button[type="submit"]');
+    var oldErr=document.getElementById('contact-send-error');
+    if(oldErr){oldErr.parentNode.removeChild(oldErr);}
+    btn.disabled=true;
+    var label=btn.textContent;btn.textContent='Sending...';
+    var body=new URLSearchParams(new FormData(form)).toString();
+    fetch('/api/enquiry',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
+      .then(function(r){if(!r.ok){throw new Error(r.status);}showThanks();})
+      .catch(function(){
+        btn.disabled=false;btn.textContent=label;
+        var d=document.createElement('p');
+        d.id='contact-send-error';d.className='error-text';d.style.margin='16px 0 0';d.setAttribute('role','alert');
+        d.innerHTML='Sorry, your enquiry did not reach us. Please try again, or write to <a href="mailto:info@s2seducation.com">info@s2seducation.com</a> or WhatsApp <a href="https://wa.me/919902346354">+91 99023 46354</a>.';
+        btn.parentNode.insertBefore(d,btn.nextSibling);
+      });
+  });
+  function showThanks(){
     form.hidden=true;
     thanks.hidden=false;
     var h=document.getElementById('thanks-h');
     if(h){h.focus();}
-  });
+  }
 })();
 </script>
 </body>

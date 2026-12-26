@@ -16,8 +16,11 @@ browser ──POST /api/enquiry──▶ nginx (443) ──▶ app.py on 127.0.0
   once it is saved. If Gmail fails, the enquiry is still in the database with
   `email_status = failed: ...`; fix the password and run `resend_failed.py`.
 - The email's Reply-To is the school's address, so hitting Reply answers them.
-- Spam: the hidden "website" honeypot field is dropped silently; at most 5 submissions
-  per IP per 10 minutes (app), plus 10 requests a minute per IP (nginx).
+- Spam, in layers:
+  - the hidden "website" honeypot field: dropped silently;
+  - at most 5 submissions per IP per 10 minutes (app), 10 requests a minute (nginx);
+  - a spam score (see below): suspicious enquiries are **saved but not emailed**;
+  - optional Cloudflare Turnstile "are you human" check (see below).
 
 | File | What it is |
 |---|---|
@@ -133,6 +136,54 @@ Change who receives the emails: edit `S2S_MAIL_TO` / `S2S_MAIL_CC` in
 
 Update the code: copy the new `app.py` into `/opt/s2s-forms/`, then
 `sudo systemctl restart s2s-forms`. The database is not touched.
+
+## Spam filter
+
+Each enquiry gets a score; 2 or more (`S2S_SPAM_THRESHOLD`) means spam. It is still
+saved, with `email_status` starting `spam:` and the reasons, but nobody is emailed.
+The sender sees the normal thank-you, so bots learn nothing.
+
+| Sign | Points |
+|---|---|
+| sent without the page's timer (posted straight at the API) | 2 |
+| filled in faster than 3 seconds (`S2S_MIN_FILL_MS`) | 2 |
+| a link in the name, school, city or message (bit.ly/... counts) | 2 |
+| HTML tags such as `<a>` or `<b>` | 2 |
+| a phone number typed as the name, school or city | 2 |
+| a Gmail address padded with dots (d.e.n.s.@gmail.com) | 2 |
+| "price" in another language (the "I want to know your price" bot) | 2 |
+| message starts with a greeting in another language (Ciao, Hallo, Hola...) | 1 |
+| "know your price" wording in English | 1 |
+| phone number with fewer than 10 or more than 15 digits | 1 |
+| name and school identical | 1 |
+
+See what was caught, and check no real school is in there:
+
+```bash
+sudo -u s2sforms python3 /opt/s2s-forms/export_csv.py | grep ',spam:'
+```
+
+If a real enquiry was caught, write to them directly; it is all in the row.
+
+## Cloudflare Turnstile (optional, free)
+
+A "verify you are human" check from Cloudflare. Free, no limit on checks, and your
+domain does **not** need to move to Cloudflare. Most people see only a small box
+that ticks itself.
+
+1. Sign up (free) at https://dash.cloudflare.com/sign-up, then open **Turnstile** in
+   the left menu and **Add widget**.
+2. Name: `s2seducation forms`. Hostnames: `s2seducation.com` and
+   `www.s2seducation.com`. Widget mode: **Managed**. Create.
+3. It shows a **Site Key** (public) and a **Secret Key** (private).
+4. Site key: paste it between the quotes of `var TURNSTILE_SITEKEY='';` in **both**
+   `contact.html` and `index.html` (commit it, or edit on the server).
+5. Secret key: on the server, `sudo nano /etc/s2s-forms.env`, put it after
+   `S2S_TURNSTILE_SECRET=`, then `sudo systemctl restart s2s-forms`.
+6. Do steps 4 and 5 together: with only the secret set, every enquiry is refused;
+   with only the site key set, the box shows but nothing is checked.
+
+To switch it off again, empty both and restart the service.
 
 ## Backups
 

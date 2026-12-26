@@ -28,6 +28,8 @@ import smtplib
 import sqlite3
 import threading
 import time
+import urllib.parse
+import urllib.request
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,6 +62,16 @@ RATE_WINDOW = int(env("S2S_RATE_WINDOW", "600"))
 
 MAX_BODY = 20_000  # bytes; a real enquiry is well under 5 KB
 
+# Cloudflare Turnstile (free "are you human" check). Leave empty to switch it
+# off; set it together with TURNSTILE_SITEKEY in contact.html and index.html.
+TURNSTILE_SECRET = env("S2S_TURNSTILE_SECRET")
+TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+# Anything that scores this much or more is stored as spam and not emailed.
+SPAM_THRESHOLD = int(env("S2S_SPAM_THRESHOLD", "2"))
+# A person needs at least this long (ms) between opening the page and sending.
+MIN_FILL_MS = int(env("S2S_MIN_FILL_MS", "3000"))
+
 log = logging.getLogger("s2s-forms")
 
 # ---------------------------------------------------------------- fields
@@ -75,6 +87,7 @@ FIELDS = {
     "message": (False, 5000),
     "source":  (False, 500),
     "optin":   (False, 10),
+    "elapsed": (False, 20),   # ms between page load and submit, set by the page
 }
 MAX_INTERESTS = 20
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -115,16 +128,16 @@ def init_db():
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
 
-def save(row):
+def save(row, email_status="pending"):
     with db() as conn:
         cur = conn.execute(
             """INSERT INTO enquiries
                (created_at, name, school, role, city, email, phone, interests,
-                message, source, optin, ip, user_agent)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                message, source, optin, ip, user_agent, email_status)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (row["created_at"], row["name"], row["school"], row["role"], row["city"],
              row["email"], row["phone"], row["interests"], row["message"],
-             row["source"], row["optin"], row["ip"], row["user_agent"]),
+             row["source"], row["optin"], row["ip"], row["user_agent"], email_status[:500]),
         )
         return cur.lastrowid
 
@@ -230,6 +243,82 @@ def clean(form):
     row["interests"] = "; ".join(interests[:MAX_INTERESTS])
     return row, errors
 
+# ---------------------------------------------------------------- spam
+
+# Links, including bare ones such as bit.ly/abc
+URL_RE = re.compile(r"(https?:|www\.|\[url|<a\s|\b[a-z0-9-]+\.[a-z]{2,}/\S)", re.I)
+HTML_RE = re.compile(r"<\s*/?\s*(a|b|i|u|s|strong|em|img|div|span|p|br|font|h[1-6]|script)\b", re.I)
+PHONE_LIKE_RE = re.compile(r"^[\s+()\-.\d]{6,}$")
+# The "I wanted to know your price" bot, which writes in a different language
+# every time. Schools here write in English, so these words are a strong sign.
+FOREIGN_PRICE_RE = re.compile(
+    r"\b(prezzo|preis|precio|prijs|prys|prix|pris|preço|preț|pretul|fiyat|harga|hinta|hinnan|"
+    r"cena|cenu|ceny|cijenu|cijena|kaina|kainą|árát|árat|"
+    r"цену|цена|ціну|ціна|τιμή|価格|가격|价格|giá)\b", re.I)
+ENGLISH_PRICE_RE = re.compile(r"\b(know|wanted?|tell me) your price", re.I)
+FOREIGN_GREETING_RE = re.compile(
+    r"^\s*(ciao|hallo|hola|hej|hei|salut|bonjour|olá|merhaba|привет|здравствуйте|"
+    r"привіт|γεια|halo|sveiki|labas|szia|ahoj|zdravo|dia dhuit)\b", re.I)
+
+def spam_reasons(row):
+    """Return (score, [reasons]). Nothing here rejects a visitor: a high score
+    only means the enquiry is stored as spam and not emailed."""
+    score, why = 0, []
+    def hit(points, reason):
+        nonlocal score
+        score += points
+        why.append(reason)
+
+    try:
+        elapsed = int(row.get("elapsed") or "")
+    except ValueError:
+        elapsed = None
+    if elapsed is None:
+        hit(2, "no page timer (posted without the page)")
+    elif elapsed < MIN_FILL_MS:
+        hit(2, f"filled in {elapsed} ms")
+
+    text = " ".join([row["name"], row["school"], row["city"], row["message"]])
+    if URL_RE.search(text):
+        hit(2, "link in the text")
+    if HTML_RE.search(text):
+        hit(2, "HTML in the text")
+    for field in ("name", "school", "city"):
+        if PHONE_LIKE_RE.match(row[field]):
+            hit(2, f"{field} is a phone number")
+    local, _, domain = row["email"].lower().partition("@")
+    if domain in ("gmail.com", "googlemail.com") and (local.count(".") >= 3 or local.endswith(".")):
+        hit(2, "gmail address padded with dots")
+    if FOREIGN_PRICE_RE.search(row["message"]):
+        hit(2, "price question in another language")
+    if FOREIGN_GREETING_RE.search(row["message"]):
+        hit(1, "greeting in another language")
+    if ENGLISH_PRICE_RE.search(row["message"]):
+        hit(1, "'your price' wording")
+    digits = re.sub(r"\D", "", row["phone"])
+    if not 10 <= len(digits) <= 15:
+        hit(1, f"phone has {len(digits)} digits")
+    if row["name"] and row["name"].lower() == row["school"].lower():
+        hit(1, "name and school identical")
+    return score, why
+
+def turnstile_ok(token, ip):
+    """True if Cloudflare says a human passed the check. If Cloudflare cannot
+    be reached, let the enquiry through (the other checks still apply) rather
+    than lose a real school because of an outage."""
+    if not TURNSTILE_SECRET:
+        return True
+    if not token:
+        return False
+    data = urllib.parse.urlencode(
+        {"secret": TURNSTILE_SECRET, "response": token, "remoteip": ip}).encode()
+    try:
+        with urllib.request.urlopen(TURNSTILE_URL, data=data, timeout=10) as r:
+            return bool(json.load(r).get("success"))
+    except Exception:
+        log.exception("Turnstile unreachable, letting the enquiry through")
+        return True
+
 # ---------------------------------------------------------------- http
 
 class Handler(BaseHTTPRequestHandler):
@@ -300,16 +389,28 @@ class Handler(BaseHTTPRequestHandler):
         if errors:
             return self.reply(400, {"ok": False, "error": "invalid", "fields": errors})
 
+        token = (form.get("cf-turnstile-response") or [""])[0].strip()[:4096]
+        if not turnstile_ok(token, ip):
+            log.info("Turnstile failed from %s", ip)
+            return self.reply(403, {"ok": False, "error": "human check failed"})
+
         row["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         row["ip"] = ip
         row["user_agent"] = (self.headers.get("User-Agent") or "")[:300]
+        score, why = spam_reasons(row)
+        is_spam = score >= SPAM_THRESHOLD
         try:
-            row_id = save(row)
+            row_id = save(row, "spam: " + "; ".join(why) if is_spam else "pending")
         except Exception:
             log.exception("could not save enquiry")
             return self.reply(500, {"ok": False, "error": "save failed"})
 
-        email_in_background(row_id, row)
+        if is_spam:
+            # Kept in the database (export_csv.py shows it), not emailed. The
+            # sender sees the normal thank-you, so a bot learns nothing.
+            log.info("enquiry %s stored as spam (score %s): %s", row_id, score, "; ".join(why))
+        else:
+            email_in_background(row_id, row)
         return self.reply(200, {"ok": True})
 
 

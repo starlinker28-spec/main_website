@@ -147,7 +147,10 @@ The sender sees the normal thank-you, so bots learn nothing.
 |---|---|
 | sent without the page's timer (posted straight at the API) | 2 |
 | filled in faster than 3 seconds (`S2S_MIN_FILL_MS`) | 2 |
-| a link in the name, school, city or message | 2 |
+| a link in the name, school, city or message (bit.ly/... counts) | 2 |
+| HTML tags such as `<a>` or `<b>` | 2 |
+| a phone number typed as the name, school or city | 2 |
+| a Gmail address padded with dots (d.e.n.s.@gmail.com) | 2 |
 | "price" in another language (the "I want to know your price" bot) | 2 |
 | message starts with a greeting in another language (Ciao, Hallo, Hola...) | 1 |
 | "know your price" wording in English | 1 |

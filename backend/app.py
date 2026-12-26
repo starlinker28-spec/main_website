@@ -245,7 +245,10 @@ def clean(form):
 
 # ---------------------------------------------------------------- spam
 
-URL_RE = re.compile(r"(https?://|www\.|\[url|<a\s)", re.I)
+# Links, including bare ones such as bit.ly/abc
+URL_RE = re.compile(r"(https?:|www\.|\[url|<a\s|\b[a-z0-9-]+\.[a-z]{2,}/\S)", re.I)
+HTML_RE = re.compile(r"<\s*/?\s*(a|b|i|u|s|strong|em|img|div|span|p|br|font|h[1-6]|script)\b", re.I)
+PHONE_LIKE_RE = re.compile(r"^[\s+()\-.\d]{6,}$")
 # The "I wanted to know your price" bot, which writes in a different language
 # every time. Schools here write in English, so these words are a strong sign.
 FOREIGN_PRICE_RE = re.compile(
@@ -278,6 +281,14 @@ def spam_reasons(row):
     text = " ".join([row["name"], row["school"], row["city"], row["message"]])
     if URL_RE.search(text):
         hit(2, "link in the text")
+    if HTML_RE.search(text):
+        hit(2, "HTML in the text")
+    for field in ("name", "school", "city"):
+        if PHONE_LIKE_RE.match(row[field]):
+            hit(2, f"{field} is a phone number")
+    local, _, domain = row["email"].lower().partition("@")
+    if domain in ("gmail.com", "googlemail.com") and (local.count(".") >= 3 or local.endswith(".")):
+        hit(2, "gmail address padded with dots")
     if FOREIGN_PRICE_RE.search(row["message"]):
         hit(2, "price question in another language")
     if FOREIGN_GREETING_RE.search(row["message"]):
